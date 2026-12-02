@@ -35,8 +35,30 @@ class PaymentService:
             4. If response.status_code != 200, raise NotificationFailedError(f"HTTP error: {response.status_code}").
             5. Returns True on success.
         """
-        # TODO [Student A - Cycle 3]: Implement send_payment_notification!
-        raise NotImplementedError("Student A: implement send_payment_notification in Cycle 3!")
+        api_key = os.getenv("CAMPUSPAY_API_KEY")
+        if not api_key:
+            raise MissingApiKeyError("CAMPUSPAY_API_KEY not configured")
+
+        payload = {
+            "student_id": student_id,
+            "amount_cents": amount_cents,
+            "message": message,
+        }
+        try:
+            response = requests.post(
+                self.notification_url,
+                headers={"Authorization": f"Bearer {api_key}"},
+                json=payload,
+                timeout=5.0,
+            )
+        except requests.exceptions.RequestException as err:
+            raise NotificationFailedError(
+                f"Failed to reach notification gateway: {err}"
+            ) from err
+
+        if response.status_code != 200:
+            raise NotificationFailedError(f"HTTP error: {response.status_code}")
+        return True
 
     def pay_with_discount(self, student_id: str, amount_cents: int, item_name: str) -> int:
         """Applies student discount, deducts balance, and triggers notification.
@@ -52,5 +74,23 @@ class PaymentService:
         Raises:
             InsufficientFundsError: If wallet balance is less than final charged price.
         """
-        # TODO [Student A - Cycle 3]: Implement pay_with_discount!
-        raise NotImplementedError("Student A: implement pay_with_discount in Cycle 3!")
+        wallet = self.repo.get_wallet(student_id)
+        discount = calculate_discount(amount_cents, wallet.profile)
+        charged = amount_cents - discount
+        if wallet.balance_cents < charged:
+            raise InsufficientFundsError(
+                f"Insufficient funds: balance {wallet.balance_cents} cents, "
+                f"required {charged} cents"
+            )
+
+        wallet.balance_cents -= charged
+        try:
+            self.send_payment_notification(
+                student_id,
+                charged,
+                f"Payment for {item_name}",
+            )
+        except Exception:
+            wallet.balance_cents += charged
+            raise
+        return charged
