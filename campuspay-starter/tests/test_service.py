@@ -30,18 +30,35 @@ class DummyResponse:
         return self._json_data
 
 
+@pytest.fixture(autouse=True)
+def block_real_network(monkeypatch):
+    """Safety net: any test that forgets to mock requests.post fails loudly
+    instead of silently hitting the real network."""
+
+    def _forbidden(*args, **kwargs):
+        raise AssertionError("Real network call attempted in a unit test!")
+
+    monkeypatch.setattr(requests, "post", _forbidden)
+
+
 # ==============================================================================
 # Task 3.1: Environment Variable Mocking with monkeypatch.setenv (Student C)
 # ==============================================================================
 
 def test_notification_missing_api_key_raises(monkeypatch, empty_repo):
     """Verify that MissingApiKeyError is raised when CAMPUSPAY_API_KEY is not set."""
-    # TODO [Student C]:
-    # 1. Use monkeypatch.delenv("CAMPUSPAY_API_KEY", raising=False) to ensure key is missing
-    # 2. Instantiate service = PaymentService(empty_repo)
-    # 3. with pytest.raises(MissingApiKeyError):
-    #        service.send_payment_notification("alice.epita", 1000, "Coffee")
-    pass
+    monkeypatch.delenv("CAMPUSPAY_API_KEY", raising=False)
+    service = PaymentService(empty_repo)
+    with pytest.raises(MissingApiKeyError):
+        service.send_payment_notification("alice.epita", 1000, "Coffee")
+
+
+def test_notification_empty_api_key_raises(monkeypatch, empty_repo):
+    """An empty CAMPUSPAY_API_KEY must be treated like a missing one."""
+    monkeypatch.setenv("CAMPUSPAY_API_KEY", "")
+    service = PaymentService(empty_repo)
+    with pytest.raises(MissingApiKeyError):
+        service.send_payment_notification("alice.epita", 1000, "Coffee")
 
 
 # ==============================================================================
@@ -53,42 +70,62 @@ def test_notification_success_mocked(monkeypatch, empty_repo):
 
     CRITICAL RULE: This test MUST NEVER reach out to the real Internet!
     """
-    # TODO [Student C]:
-    # 1. Set fake env key: monkeypatch.setenv("CAMPUSPAY_API_KEY", "test_secret_key_123")
-    # 2. Define a fake mock function:
-    #    def fake_post(url, headers, json, timeout):
-    #        assert "Bearer test_secret_key_123" in headers.get("Authorization", "")
-    #        assert json["student_id"] == "alice.epita"
-    #        return DummyResponse(status_code=200)
-    # 3. Use monkeypatch.setattr(requests, "post", fake_post)
-    # 4. Instantiate service = PaymentService(empty_repo)
-    # 5. result = service.send_payment_notification("alice.epita", 1500, "Cafeteria lunch")
-    # 6. Assert result is True
-    pass
+    monkeypatch.setenv("CAMPUSPAY_API_KEY", "test_secret_key_123")
+    calls = []
+
+    def fake_post(url, headers, json, timeout):
+        calls.append((url, timeout))
+        assert "Bearer test_secret_key_123" in headers.get("Authorization", "")
+        assert json["student_id"] == "alice.epita"
+        return DummyResponse(status_code=200)
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    service = PaymentService(empty_repo)
+
+    result = service.send_payment_notification("alice.epita", 1500, "Cafeteria lunch")
+
+    assert result is True
+    assert len(calls) == 1  # the fake was called exactly once -> no real packet sent
+    assert calls[0][0] == service.notification_url
+    assert calls[0][1] == 5.0
 
 
 def test_notification_network_failure_handled(monkeypatch, empty_repo):
     """Verify that network outages (ConnectionError) raise NotificationFailedError cleanly."""
-    # TODO [Student C]:
-    # 1. monkeypatch.setenv("CAMPUSPAY_API_KEY", "test_key")
-    # 2. Define fake_post that simulates network timeout or crash:
-    #    def fake_failing_post(url, headers, json, timeout):
-    #        raise requests.exceptions.ConnectionError("DNS failure: host unreachable")
-    # 3. monkeypatch.setattr(requests, "post", fake_failing_post)
-    # 4. Instantiate service = PaymentService(empty_repo)
-    # 5. with pytest.raises(NotificationFailedError, match="unreachable"):
-    #        service.send_payment_notification("alice.epita", 1500, "Cafeteria lunch")
-    pass
+    monkeypatch.setenv("CAMPUSPAY_API_KEY", "test_key")
+
+    def fake_failing_post(url, headers, json, timeout):
+        raise requests.exceptions.ConnectionError("DNS failure: host unreachable")
+
+    monkeypatch.setattr(requests, "post", fake_failing_post)
+    service = PaymentService(empty_repo)
+
+    with pytest.raises(NotificationFailedError, match="unreachable"):
+        service.send_payment_notification("alice.epita", 1500, "Cafeteria lunch")
+
+
+def test_notification_timeout_handled(monkeypatch, empty_repo):
+    """A requests.Timeout is also wrapped into NotificationFailedError."""
+    monkeypatch.setenv("CAMPUSPAY_API_KEY", "test_key")
+
+    def fake_timeout_post(url, headers, json, timeout):
+        raise requests.exceptions.Timeout("timed out")
+
+    monkeypatch.setattr(requests, "post", fake_timeout_post)
+    service = PaymentService(empty_repo)
+
+    with pytest.raises(NotificationFailedError, match="Failed to reach notification gateway"):
+        service.send_payment_notification("alice.epita", 500, "Coffee")
 
 
 def test_notification_http_500_raises(monkeypatch, empty_repo):
     """Verify that external HTTP server error responses raise NotificationFailedError."""
-    # TODO [Student C]:
-    # 1. monkeypatch.setenv("CAMPUSPAY_API_KEY", "test_key")
-    # 2. monkeypatch.setattr(requests, "post", lambda *a, **k: DummyResponse(status_code=500))
-    # 3. with pytest.raises(NotificationFailedError, match="500"):
-    #        service.send_payment_notification("alice.epita", 500, "Coffee")
-    pass
+    monkeypatch.setenv("CAMPUSPAY_API_KEY", "test_key")
+    monkeypatch.setattr(requests, "post", lambda *a, **k: DummyResponse(status_code=500))
+    service = PaymentService(empty_repo)
+
+    with pytest.raises(NotificationFailedError, match="500"):
+        service.send_payment_notification("alice.epita", 500, "Coffee")
 
 
 # ==============================================================================
@@ -100,22 +137,59 @@ def test_pay_with_discount_success(monkeypatch, funded_repo):
 
     is charged 8.00€ (800 cents), and notification is triggered!
     """
-    # TODO [Student C]:
-    # 1. monkeypatch.setenv("CAMPUSPAY_API_KEY", "test_key")
-    # 2. monkeypatch.setattr(requests, "post", lambda *a, **k: DummyResponse(status_code=200))
-    # 3. service = PaymentService(funded_repo)
-    # 4. charged = service.pay_with_discount("alice.epita", 1000, "Algorithms Book")
-    # 5. Assert charged == 800  (1000 - 20% = 800)
-    # 6. Assert funded_repo.get_wallet("alice.epita").balance_cents == 4200 (5000 - 800)
-    pass
+    monkeypatch.setenv("CAMPUSPAY_API_KEY", "test_key")
+    sent = []
+
+    def fake_post(url, headers, json, timeout):
+        sent.append(json)
+        return DummyResponse(status_code=200)
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    service = PaymentService(funded_repo)
+
+    charged = service.pay_with_discount("alice.epita", 1000, "Algorithms Book")
+
+    assert charged == 800
+    assert funded_repo.get_wallet("alice.epita").balance_cents == 4200
+    assert len(sent) == 1  # notification was triggered
+    assert sent[0]["student_id"] == "alice.epita"
+    assert sent[0]["amount_cents"] == 800
+
+
+def test_pay_with_discount_standard_profile_no_discount(monkeypatch, funded_repo):
+    """Bob ('standard') pays the full price."""
+    monkeypatch.setenv("CAMPUSPAY_API_KEY", "test_key")
+    monkeypatch.setattr(requests, "post", lambda *a, **k: DummyResponse(status_code=200))
+    service = PaymentService(funded_repo)
+
+    charged = service.pay_with_discount("bob.epita", 1000, "Notebook")
+
+    assert charged == 1000
+    assert funded_repo.get_wallet("bob.epita").balance_cents == 1000
 
 
 def test_pay_with_discount_insufficient_funds_raises(monkeypatch, funded_repo):
     """Verify that Bob (2000 cents) attempting to buy a 50.00€ item raises InsufficientFundsError."""
-    # TODO [Student C]:
-    # 1. monkeypatch.setenv("CAMPUSPAY_API_KEY", "test_key")
-    # 2. service = PaymentService(funded_repo)
-    # 3. with pytest.raises(InsufficientFundsError):
-    #        service.pay_with_discount("bob.epita", 5000, "Computer monitor")
-    # 4. Assert Bob's balance is STILL 2000 cents (no deduction on failure)
-    pass
+    monkeypatch.setenv("CAMPUSPAY_API_KEY", "test_key")
+    service = PaymentService(funded_repo)
+
+    with pytest.raises(InsufficientFundsError):
+        service.pay_with_discount("bob.epita", 5000, "Computer monitor")
+
+    assert funded_repo.get_wallet("bob.epita").balance_cents == 2000
+
+
+def test_pay_with_discount_rolls_back_when_notification_fails(monkeypatch, funded_repo):
+    """If the gateway is down, the wallet must be refunded (no money lost)."""
+    monkeypatch.setenv("CAMPUSPAY_API_KEY", "test_key")
+
+    def fake_failing_post(*args, **kwargs):
+        raise requests.exceptions.ConnectionError("Network down")
+
+    monkeypatch.setattr(requests, "post", fake_failing_post)
+    service = PaymentService(funded_repo)
+
+    with pytest.raises(NotificationFailedError):
+        service.pay_with_discount("alice.epita", 1000, "Algorithms Book")
+
+    assert funded_repo.get_wallet("alice.epita").balance_cents == 5000
