@@ -26,6 +26,11 @@ def test_wallet_creation_valid():
     assert wallet.balance_cents == 1500
     assert wallet.profile == "standard"
 
+def test_wallet_default_profile():
+    """Verify that a wallet uses the standard profile by default."""
+    wallet = Wallet(student_id="default.student", balance_cents=2500)
+    assert wallet.profile == "standard"
+
 
 def test_wallet_creation_negative_balance_raises():
     """Verify that creating a wallet with negative balance raises NegativeBalanceError."""
@@ -58,6 +63,11 @@ def test_calculate_discount_valid(amount_cents: int, profile: str, expected_disc
     """Test discount calculation across different profiles and amounts."""
     result = calculate_discount(amount_cents, profile)
     assert result == expected_discount
+
+def test_calculate_discount_rounding():
+    """Verify that discounts are rounded to the nearest cent."""
+    result = calculate_discount(1234, "boursier")
+    assert result == 247
 
 
 def test_calculate_discount_negative_amount_raises():
